@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Circuitos Eléctricos</title>
+
+<style>
+body{
+  font-family:"Segoe UI",Arial,sans-serif;
+  background:#eef2f5;
+  padding:16px;
+  margin:0;
+}
+
+h1{text-align:center;}
+h3{margin-top:28px;}
+
+textarea{
+  width:100%;
+  height:130px;
+  padding:10px;
+  font-family:monospace;
+  border-radius:6px;
+  border:1px solid #aaa;
+}
+
+button{
+  margin-top:10px;
+  padding:10px;
+  width:100%;
+  font-size:15px;
+  border:none;
+  border-radius:6px;
+  background:#0078d4;
+  color:white;
+  cursor:pointer;
+}
+button:hover{background:#005fa3;}
+
+input[type="file"]{margin-top:10px;}
+
+.table-container{overflow-x:auto;}
+
+table{
+  width:100%;
+  border-collapse:collapse;
+  margin-top:20px;
+  background:white;
+  border-radius:8px;
+  box-shadow:0 2px 6px rgba(0,0,0,0.1);
+}
+th{
+  background:#0078d4;
+  color:white;
+  padding:10px;
+}
+td{
+  padding:10px;
+  text-align:center;
+  border-bottom:1px solid #eee;
+}
+.req-row td{
+  background:#fff3cd;
+  font-weight:bold;
+}
+
+canvas{
+  width:100%;
+  max-width:420px;
+  height:220px;
+  background:white;
+  border:1px solid #bbb;
+  border-radius:6px;
+  margin:20px auto;
+  display:block;
+}
+
+.error{
+  margin-top:20px;
+  padding:12px;
+  background:#f8d7da;
+  color:#842029;
+  border-radius:6px;
+  font-weight:bold;
+}
+
+/* Preguntas guiadas */
+.preguntas{
+  margin-top:30px;
+  background:white;
+  padding:15px;
+  border-radius:8px;
+}
+select{
+  width:100%;
+  padding:8px;
+  margin-top:8px;
+}
+.respuesta{
+  margin-top:10px;
+  padding:10px;
+  background:#f1f5f9;
+  border-radius:6px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>Circuitos Eléctricos</h1>
+
+<textarea id="netlist" placeholder=
+"Ejemplo:
+V,1,18
+R,R1,1,0,6
+R,R2,1,2,9
+R,R3,2,0,3"></textarea>
+
+<input type="file" id="csvInput" accept=".csv">
+<button onclick="resolver()">Resolver circuito</button>
+
+<div id="resultado"></div>
+
+<h3>Corriente vs Resistencia</h3>
+<canvas id="grafI"></canvas>
+
+<h3>Voltaje vs Resistencia</h3>
+<canvas id="grafV"></canvas>
+
+<h3>Potencia vs Resistencia</h3>
+<canvas id="grafP"></canvas>
+
+<div class="preguntas">
+  <h3>Preguntas guiadas sobre el circuito</h3>
+  <select id="preguntaSel" onchange="responder()">
+    <option value="">Selecciona una pregunta</option>
+    <option value="voltaje">¿Qué representa el voltaje en este circuito?</option>
+    <option value="corriente">¿Qué resistencia tiene mayor corriente?</option>
+    <option value="potencia">¿Qué resistencia disipa mayor potencia?</option>
+    <option value="aumento">¿Qué pasaría si una resistencia aumenta?</option>
+    <option value="equivalente">¿Qué significa la resistencia equivalente?</option>
+  </select>
+  <div id="respuesta" class="respuesta"></div>
+</div>
+
+<script>
+// ================= CSV =================
+document.getElementById("csvInput").addEventListener("change", e=>{
+  const f=e.target.files[0];
+  if(!f) return;
+  const r=new FileReader();
+  r.onload=ev=>{
+    document.getElementById("netlist").value=
+      ev.target.result.replace(/\uFEFF/g,"").replace(/\r/g,"").trim();
+  };
+  r.readAsText(f);
+});
+
+// Variables globales para preguntas
+let resultadosGlobales = [];
+let ReqGlobal = 0;
+
+// ================= SOLVER =================
+function resolver(){
+  document.getElementById("resultado").innerHTML="";
+  document.getElementById("respuesta").innerText="";
+  document.getElementById("preguntaSel").value="";
+
+  const t=document.getElementById("netlist").value;
+  if(!t) return invalido();
+
+  const l=t.split(/\n+/).map(x=>x.trim()).filter(x=>x);
+  let fuente=null,res=[],m=new Set();
+
+  for(const s of l){
+    const p=s.split(",");
+    if(p[0]==="V"){fuente={m:+p[1],v:+p[2]};m.add(+p[1]);}
+    else if(p[0]==="R"){
+      res.push({n:p[1],a:+p[2],b:+p[3],r:+p[4]});
+      if(+p[2])m.add(+p[2]);
+      if(+p[3])m.add(+p[3]);
+    } else return invalido();
+  }
+
+  const ids=[...m], n=ids.length;
+  let A=Array.from({length:n},()=>Array(n).fill(0)), b=Array(n).fill(0);
+
+  res.forEach(r=>{
+    const i=ids.indexOf(r.a), j=ids.indexOf(r.b);
+    if(r.a)A[i][i]+=r.r;
+    if(r.b)A[j][j]+=r.r;
+    if(r.a&&r.b){A[i][j]-=r.r;A[j][i]-=r.r;}
+  });
+
+  b[ids.indexOf(fuente.m)]=fuente.v;
+  const I=gauss(A,b);
+
+  let rows="",lab=[],Iarr=[],Varr=[],Parr=[];
+  resultadosGlobales=[];
+
+  res.forEach(r=>{
+    let ir=r.a&&r.b?Math.abs(I[ids.indexOf(r.a)]-I[ids.indexOf(r.b)])
+                 :Math.abs(I[ids.indexOf(r.a||r.b)]);
+    let vr=ir*r.r, pr=ir*ir*r.r;
+
+    resultadosGlobales.push({nombre:r.n,I:ir,V:vr,P:pr});
+
+    lab.push(r.n); Iarr.push(ir); Varr.push(vr); Parr.push(pr);
+    rows+=`<tr><td>${r.n}</td><td>${r.r} Ω</td>
+           <td>${ir.toFixed(3)} A</td>
+           <td>${vr.toFixed(3)} V</td>
+           <td>${pr.toFixed(3)} W</td></tr>`;
+  });
+
+  ReqGlobal = fuente.v/Math.abs(I[ids.indexOf(fuente.m)]);
+
+  document.getElementById("resultado").innerHTML=
+  `<div class="table-container"><table>
+   <tr><th>Resistencia</th><th>Valor</th><th>Corriente</th><th>Voltaje</th><th>Potencia</th></tr>
+   ${rows}
+   <tr class="req-row"><td colspan="4">Resistencia equivalente</td><td>${ReqGlobal.toFixed(3)} Ω</td></tr>
+   </table></div>`;
+
+  graf("grafI",lab,Iarr,"Corriente (A)");
+  graf("grafV",lab,Varr,"Voltaje (V)");
+  graf("grafP",lab,Parr,"Potencia (W)");
+}
+
+// ================= RESPUESTAS GUIADAS =================
+function responder(){
+  const v=document.getElementById("preguntaSel").value;
+  let r="";
+
+  if(v==="voltaje"){
+    r="El voltaje es la fuente de energía que impulsa la corriente a través del circuito.";
+  } else if(v==="corriente"){
+    const max=resultadosGlobales.reduce((a,b)=>a.I>b.I?a:b);
+    r=`La resistencia con mayor corriente es ${max.nombre}, ya que presenta menor oposición al paso de corriente.`;
+  } else if(v==="potencia"){
+    const max=resultadosGlobales.reduce((a,b)=>a.P>b.P?a:b);
+    r=`La resistencia que disipa mayor potencia es ${max.nombre}, porque combina un valor elevado de corriente y resistencia.`;
+  } else if(v==="aumento"){
+    r="Si una resistencia aumenta, la corriente del circuito disminuye según la Ley de Ohm.";
+  } else if(v==="equivalente"){
+    r=`La resistencia equivalente (${ReqGlobal.toFixed(3)} Ω) representa la oposición total del circuito al paso de corriente.`;
+  }
+
+  document.getElementById("respuesta").innerText=r;
+}
+
+// ================= GRÁFICAS =================
+function graf(id,l,d,y){
+  const c=document.getElementById(id),ctx=c.getContext("2d");
+  c.width=420;c.height=220;
+  ctx.clearRect(0,0,c.width,c.height);
+  const m=40,w=c.width-2*m,h=c.height-2*m,max=Math.max(...d)*1.2;
+  ctx.beginPath();ctx.moveTo(m,m);ctx.lineTo(m,m+h);ctx.lineTo(m+w,m+h);ctx.stroke();
+  ctx.fillText(y,5,m-10);
+  ctx.beginPath();
+  d.forEach((v,i)=>{
+    const x=m+(i/(d.length-1||1))*w;
+    const yv=m+h-(v/max)*h;
+    if(i===0)ctx.moveTo(x,yv); else ctx.lineTo(x,yv);
+    ctx.arc(x,yv,3,0,Math.PI*2);
+  });
+  ctx.strokeStyle="#0078d4";ctx.stroke();
+  l.forEach((s,i)=>{
+    const x=m+(i/(l.length-1||1))*w;
+    ctx.fillText(s,x-8,m+h+15);
+  });
+}
+
+// ================= GAUSS =================
+function gauss(A,b){
+  const n=b.length;
+  for(let i=0;i<n;i++)
+    for(let j=i+1;j<n;j++){
+      const f=A[j][i]/A[i][i];
+      for(let k=i;k<n;k++)A[j][k]-=f*A[i][k];
+      b[j]-=f*b[i];
+    }
+  const x=Array(n).fill(0);
+  for(let i=n-1;i>=0;i--){
+    let s=b[i];
+    for(let j=i+1;j<n;j++)s-=A[i][j]*x[j];
+    x[i]=s/A[i][i];
+  }
+  return x;
+}
+
+function invalido(){
+  document.getElementById("resultado").innerHTML=
+  `<div class="error">Circuito no válido</div>`;
+}
+</script>
+
+</body>
+</html>
